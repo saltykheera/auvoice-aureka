@@ -1,0 +1,202 @@
+Speaking
+Voice
+
+Who your agent sounds like
+
+
+Aparna - Support Agent
+
+Per-language voices
+
+Overrides default voice
+Use different voices for each language
+
+
+Speaking speed
+
+How fast the agent talks
+
+1.25
+x
+
+Pitch
+
+Higher or lower tone of voice
+
+0.00
+Volume
+
+How loud the agent speaks
+
+1.0
+Pronunciation dictionary
+
+Advanced
+Upload a dictionary so names and brands are spoken the way you want
+
+
+Upload dictionary
+
+Thinking & knowledge
+Model temperature
+
+Lower stays compliant and consistent; higher is more creative
+
+Balanced
+Knowledge bases
+
+Docs the agent searches to answer factual questions
+
+
+Select knowledge bases
+
+Listening
+Let callers interrupt
+
+Caller can talk over the agent while it’s speaking
+
+
+Eagerness to respond
+
+How quickly the agent replies after a pause. Lower waits less.
+
+Relaxed
+Volume threshold
+
+Quieter audio below this level counts as silence. Lower includes more noise.
+
+Normal
+Environment
+Background sound
+
+Ambient noise behind the agent
+
+
+No sound
+
+Language personalisation
+Switch language during call
+
+Follow along when the caller switches languages
+
+
+Languages allowed
+
+Languages the agent can understand and reply in
+
+
+English
+
+Hindi
+
+Auto-detected language switch
+
+Match the caller’s language using the allowed set above.
+
+
+Switch after
+
+How long to listen before switching language
+
+Quick
+Starting language
+
+The language the agent opens the call in
+
+
+Aa
+
+English
+Output numbers in Indic
+
+Converts numbers to Indic format. E.g. '500' → 'paanch sau'
+
+
+In call actions
+Nudge quiet callers
+
+Speak up if the caller goes silent for a while
+
+
+
+Message 1
+Hello? Are you still there?
+
+after
+
+8
+
+
+seconds
+
+
+
+Message 2
+I am here whenever you are ready. Just tell me how I can help.
+
+after
+
+15
+
+
+seconds
+
+
+
+Message 3
+I did not hear anything, so I will end the call now. Please call AU Bank again any time. Thank you.
+
+after
+
+25
+
+
+seconds
+
+
+
+Add More
+
+
+Regenerate Translations
+
+Hang up after unanswered nudges
+
+End the call if the caller still doesn’t respond
+
+
+Voicemail
+
+Leave a message when voicemail is detected
+
+
+Voicemail message
+
+What the agent says on voicemail
+
+This is the AU Bank assistant. I could not connect with you on this call. Please call AU Bank customer care again when convenient, and we will be happy to help.
+Call forwarding
+
+Transfer the caller to a human agent when the AI triggers a transfer. Only supported for Vobiz connections.
+
+
+Destination type
+
+Transfer to a phone number, a SIP URI, or auto-detect from a variable
+
+
+Phone number
+Value type
+
+Enter a literal destination value
+
+
+Static value
+Forward to
+
+Phone number to dial when a transfer is triggered.
+
++91 9667167008
+Max call length
+
+Ends the call after this many minutes (up to 60)

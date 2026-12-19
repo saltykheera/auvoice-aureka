@@ -1,0 +1,63 @@
+name: Deploy to EC2
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-ec2
+  cancel-in-progress: false
+
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Build Linux amd64 binary
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o mock-bank .
+
+      - name: Deploy binary to EC2 and restart service
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+          scp -C -i ~/.ssh/deploy_key mock-bank "${EC2_USER}@${EC2_HOST}:/home/ubuntu/mock-bank/mock-bank.new"
+
+          ssh -i ~/.ssh/deploy_key "${EC2_USER}@${EC2_HOST}" '
+            set -euo pipefail
+            cd /home/ubuntu/mock-bank
+            sudo systemctl stop mock-bank
+            if [ -f mock-bank ]; then
+              cp mock-bank mock-bank.bak
+            fi
+            mv mock-bank.new mock-bank
+            chmod +x mock-bank
+            sudo systemctl start mock-bank
+            sleep 1
+            sudo systemctl is-active --quiet mock-bank
+            curl -fsS http://localhost:8080/health
+            echo ""
+            curl -fsS http://localhost:8080/api/v1/db-check
+            echo ""
+          '

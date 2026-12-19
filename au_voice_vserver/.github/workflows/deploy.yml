@@ -1,0 +1,34 @@
+name: Deploy to EC2
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy and restart auvoice on EC2
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/deploy_key "${EC2_USER}@${EC2_HOST}" '
+            set -euo pipefail
+            cd /home/ubuntu/auvoice
+            git pull --ff-only origin main
+            if command -v uv >/dev/null 2>&1; then
+              uv pip install --python .venv/bin/python -r pyproject.toml
+            else
+              .venv/bin/pip install -r requirements.txt
+            fi
+            sudo systemctl restart auvoice
+            sudo systemctl is-active auvoice
+          '

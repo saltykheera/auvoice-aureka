@@ -1,0 +1,26 @@
+services:
+  bankapi:
+    build:
+      context: ./au_voice_bankapi
+    ports:
+      - "8080:8080"
+
+  vserver:
+    build:
+      context: ./au_voice_vserver
+    ports:
+      - "8000:8000"
+    env_file:
+      - ./au_voice_vserver/.env
+    environment:
+      - BANK_API_URL=http://bankapi:8080
+    depends_on:
+      - bankapi
+
+  client:
+    build:
+      context: ./auvoice_client
+    ports:
+      - "3000:3000"
+    depends_on:
+      - vserver

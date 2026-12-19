@@ -1,0 +1,41 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Deployment / Agent Metadata
+.vercel/
+.agents/
+
+# Node / Next.js (auvoice_client)
+node_modules/
+.next/
+dist/
+out/
+*.tsbuildinfo
+
+# Python (au_voice_vserver)
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Go binaries (au_voice_bankapi)
+au_voice_bankapi/bank-backend
+*.exe
+
+# Logs
+logs/
+*.log
+npm-debug.log*

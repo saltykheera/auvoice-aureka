@@ -1,0 +1,2890 @@
+openapi: 3.0.3
+info:
+  title: AU Voice Mock Bank API
+  version: 2.0.0
+  description: >
+    Local SQLite-backed REST API for the AI voice agent.
+    Provides caller verification (full name + mobile number), fast customer context reads,
+    per-account/cross-account transaction queries, limited card-control actions (controls, block, unblock),
+    and audit logging. Policy/product FAQ knowledge is handled separately by the voice agent's vector DB.
+servers:
+  - url: http://localhost:8080
+    description: EC2 internal service (used by auvoice on same instance)
+  - url: https://13.201.186.110.sslip.io/bank
+    description: EC2 public HTTPS via Caddy reverse proxy
+  - url: http://localhost:3020
+    description: Local development server
+
+tags:
+  - name: Auth
+    description: Caller verification and session token issuance
+  - name: Customer Reads
+    description: Read-only customer, account, transaction, FD, loan, and card lookups
+  - name: Card Controls
+    description: Limited write operations requiring explicit caller confirmation (confirmed=true)
+  - name: Rates & Charges
+    description: Public bank-wide Rates at a Quick Glance catalog (savings minimum balance, FD/FCNR/loan rates, locker rent, card fees, transfers, FTS5 search)
+  - name: CASA & TD Knowledge Base
+    description: Public hybrid SQLite + FTS5 product knowledge base for Savings Accounts (17), Current Accounts (10), and Term Deposits (6)
+  - name: Assets (Loans) Knowledge Base
+    description: Public hybrid SQLite (JSON + virtual generated columns + FTS5 porter unicode61) knowledge base for 9 loan portfolios and 24 sub-products
+  - name: Wealth & Insurance KB
+    description: Public SQLite + FTS5 (porter unicode61) knowledge base for Mutual Funds, 3-in-1 Account, Life Insurance, and Health Insurance
+  - name: Credit Card KB
+    description: Structured SQLite + FTS5 (porter unicode61) knowledge base for full AU credit card details (eligibility, fees, waivers, welcome benefits, rewards, lounge, EMI, features, insurance, FAQs)
+  - name: Audit
+    description: Voice agent action audit trail
+  - name: Ops
+    description: Service health and database connectivity
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Token issued by POST /api/v1/auth/verify; enforced to match path {cif_id}.
+
+  schemas:
+    APIError:
+      type: object
+      required: [success, error]
+      properties:
+        success:
+          type: boolean
+          example: false
+        error:
+          type: string
+          example: verification failed
+
+    AuthVerifyRequest:
+      type: object
+      required: [customer_name, mobile_no]
+      properties:
+        customer_name:
+          type: string
+          description: Full name of the customer (case-insensitive, trimmed). Alias "name" is also accepted.
+          example: Anjali Sharma
+        mobile_no:
+          type: string
+          description: Registered 10-digit mobile number. Alias "mobile_number" is also accepted.
+          example: "7107420369"
+
+    AuthVerifyData:
+      type: object
+      required: [verified, token, cif_id, customer_name, context]
+      properties:
+        verified:
+          type: boolean
+          example: true
+        token:
+          type: string
+          example: 9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c
+        cif_id:
+          type: string
+          example: CIF100001
+        customer_name:
+          type: string
+          example: Anjali Sharma
+        context:
+          $ref: "#/components/schemas/CustomerContext"
+
+    Transaction:
+      type: object
+      required: [masked_account_number, account_last4, txn_date, txn_description, txn_type, amount]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 10
+        masked_account_number:
+          type: string
+          example: XXXXXXX0001
+        account_last4:
+          type: string
+          example: "0001"
+        txn_date:
+          type: string
+          format: date
+          description: ISO-8601 date (YYYY-MM-DD)
+          example: "2026-12-27"
+        txn_description:
+          type: string
+          example: EMI Debit
+        txn_type:
+          type: string
+          enum: [CREDIT, DEBIT]
+          example: DEBIT
+        amount:
+          type: number
+          format: double
+          example: 11902
+
+    SavingsAccount:
+      type: object
+      required: [masked_account_number, last4, account_type, balance, is_primary, linked_debit_card]
+      properties:
+        masked_account_number:
+          type: string
+          example: XXXXXXX0008
+        last4:
+          type: string
+          example: "0008"
+        account_type:
+          type: string
+          enum: [BSBDA, Digital, Vikaas, Value, Platinum, Royale]
+          description: Account variant used by the voice agent to query the vector DB for rules/benefits.
+          example: Value
+        balance:
+          type: number
+          format: double
+          example: 1014335
+        is_primary:
+          type: boolean
+          example: true
+        linked_debit_card:
+          type: string
+          description: Debit card product mapped from account_type.
+          example: Visa Gold
+        recent_transactions:
+          type: array
+          description: Up to 5 most recent transactions for this account (included in /context and /auth/verify).
+          items:
+            $ref: "#/components/schemas/Transaction"
+
+    FixedDeposit:
+      type: object
+      required: [id, fd_balance, fd_interest_rate, fd_maturity_date]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 1
+        fd_balance:
+          type: number
+          format: double
+          example: 2337433
+        fd_interest_rate:
+          type: number
+          format: double
+          description: Annual interest rate percentage (without % sign).
+          example: 6.62
+        fd_maturity_date:
+          type: string
+          format: date
+          example: "2028-05-14"
+
+    Loan:
+      type: object
+      required: [id, loan_balance, emi_amount, emis_paid, emis_left, emi_due_date]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 1
+        loan_balance:
+          type: number
+          format: double
+          example: 246493
+        emi_amount:
+          type: number
+          format: double
+          example: 9164
+        emis_paid:
+          type: integer
+          example: 15
+        emis_left:
+          type: integer
+          example: 37
+        emi_due_date:
+          type: string
+          format: date
+          example: "2027-09-09"
+
+    DebitCard:
+      type: object
+      required: [id, card_last4, card_type, status, ecom_enabled, pos_enabled, atm_enabled]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 1
+        card_last4:
+          type: string
+          example: "3257"
+        card_type:
+          type: string
+          example: RuPay Platinum
+        linked_account_last4:
+          type: string
+          example: "0001"
+        status:
+          type: string
+          enum: [ACTIVE, BLOCKED_TEMPORARY, BLOCKED_PERMANENT]
+          example: ACTIVE
+        ecom_enabled:
+          type: boolean
+          example: false
+        pos_enabled:
+          type: boolean
+          example: true
+        atm_enabled:
+          type: boolean
+          example: false
+
+    CreditCard:
+      type: object
+      required: [id, card_last4, card_type, status, cc_outstanding, cc_limit, cc_due_date, cc_bill_date]
+      properties:
+        id:
+          type: integer
+          format: int64
+          example: 1
+        card_last4:
+          type: string
+          example: "0106"
+        card_type:
+          type: string
+          description: May be empty string if uncategorized in source data.
+          example: Zenith+
+        status:
+          type: string
+          enum: [ACTIVE, BLOCKED_TEMPORARY, BLOCKED_PERMANENT]
+          example: ACTIVE
+        cc_outstanding:
+          type: number
+          format: double
+          example: 110785
+        cc_limit:
+          type: number
+          format: double
+          example: 200000
+        cc_due_date:
+          type: string
+          format: date
+          example: "2026-12-15"
+        cc_bill_date:
+          type: string
+          format: date
+          example: "2026-05-23"
+
+    CustomerContext:
+      type: object
+      required: [cif_id, customer_name, mobile_no, savings_accounts, fixed_deposits, loans, debit_cards, credit_cards]
+      properties:
+        cif_id:
+          type: string
+          example: CIF100001
+        customer_name:
+          type: string
+          example: Anjali Sharma
+        mobile_no:
+          type: string
+          example: "7107420369"
+        savings_accounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/SavingsAccount"
+        fixed_deposits:
+          type: array
+          items:
+            $ref: "#/components/schemas/FixedDeposit"
+        loans:
+          type: array
+          items:
+            $ref: "#/components/schemas/Loan"
+        debit_cards:
+          type: array
+          items:
+            $ref: "#/components/schemas/DebitCard"
+        credit_cards:
+          type: array
+          items:
+            $ref: "#/components/schemas/CreditCard"
+
+    DebitControlsRequest:
+      type: object
+      required: [confirmed]
+      properties:
+        card_last4:
+          type: string
+          description: Optional if customer has a single debit card.
+          example: "3257"
+        ecom_enabled:
+          type: boolean
+        pos_enabled:
+          type: boolean
+        atm_enabled:
+          type: boolean
+        confirmed:
+          type: boolean
+          description: Must be true after explicit voice confirmation from caller.
+          example: true
+
+    CardBlockRequest:
+      type: object
+      required: [confirmed]
+      properties:
+        card_last4:
+          type: string
+          description: Optional if customer has a single card of that kind.
+          example: "3257"
+        block_type:
+          type: string
+          enum: [TEMPORARY, PERMANENT]
+          default: TEMPORARY
+          example: TEMPORARY
+        confirmed:
+          type: boolean
+          description: Must be true after explicit voice confirmation from caller.
+          example: true
+
+    CardUnblockRequest:
+      type: object
+      required: [confirmed]
+      properties:
+        card_last4:
+          type: string
+          example: "3257"
+        confirmed:
+          type: boolean
+          description: Must be true after explicit voice confirmation from caller.
+          example: true
+
+    AuditLog:
+      type: object
+      required: [intent, system_call, outcome]
+      properties:
+        id:
+          type: integer
+          format: int64
+        timestamp:
+          type: string
+          format: date-time
+        cif_id:
+          type: string
+          example: CIF100001
+        intent:
+          type: string
+          example: block_debit_card
+        confirmed:
+          type: boolean
+        system_call:
+          type: string
+          example: POST /api/v1/customers/{cif_id}/debit-cards/block
+        outcome:
+          type: string
+          example: BLOCKED_TEMPORARY
+        error_msg:
+          type: string
+        escalated:
+          type: boolean
+
+    HealthData:
+      type: object
+      required: [status, service, timestamp]
+      properties:
+        status:
+          type: string
+          example: ok
+        service:
+          type: string
+          example: mock-bank-backend
+        timestamp:
+          type: string
+          format: date-time
+          example: "2026-12-14T05:31:51Z"
+
+    DBCheckData:
+      type: object
+      required: [db, rates_db, kb_db, assets_db, wealth_db, result]
+      properties:
+        db:
+          type: string
+          example: connected
+        rates_db:
+          type: string
+          example: connected
+        kb_db:
+          type: string
+          example: connected
+        assets_db:
+          type: string
+          example: connected
+        wealth_db:
+          type: string
+          example: connected
+        result:
+          type: integer
+          example: 1
+
+    CardsResponseData:
+      type: object
+      required: [debit_cards, credit_cards]
+      properties:
+        debit_cards:
+          type: array
+          items:
+            $ref: "#/components/schemas/DebitCard"
+        credit_cards:
+          type: array
+          items:
+            $ref: "#/components/schemas/CreditCard"
+
+    DebitControlsResponseData:
+      type: object
+      required: [cif_id, card_last4, ecom_enabled, pos_enabled, atm_enabled]
+      properties:
+        cif_id:
+          type: string
+          example: CIF100001
+        card_last4:
+          type: string
+          example: "3257"
+        ecom_enabled:
+          type: boolean
+          example: true
+        pos_enabled:
+          type: boolean
+          example: true
+        atm_enabled:
+          type: boolean
+          example: false
+
+    CardStatusResponseData:
+      type: object
+      required: [cif_id, card_last4, status]
+      properties:
+        cif_id:
+          type: string
+          example: CIF100001
+        card_last4:
+          type: string
+          example: "3257"
+        status:
+          type: string
+          enum: [ACTIVE, BLOCKED_TEMPORARY, BLOCKED_PERMANENT]
+          example: BLOCKED_TEMPORARY
+
+    AuditCreateData:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          example: logged
+
+    RateDocument:
+      type: object
+      required: [doc_id, doc_code, title, bank_name, effective_from]
+      properties:
+        doc_id:
+          type: integer
+          example: 1
+        doc_code:
+          type: string
+          example: AU_RATES_AT_A_GLANCE
+        title:
+          type: string
+          example: Rates at a Quick Glance
+        bank_name:
+          type: string
+          example: AU Small Finance Bank
+        effective_from:
+          type: string
+          format: date
+          example: "2026-04-23"
+        disclaimer:
+          type: string
+
+    ProductSearchHit:
+      type: object
+      required: [entity_type, entity_id, canonical_name]
+      properties:
+        entity_type:
+          type: string
+          enum: [CREDIT_CARD, DEBIT_CARD, SAVINGS, LOAN]
+          example: CREDIT_CARD
+        entity_id:
+          type: integer
+          example: 5
+        canonical_name:
+          type: string
+          example: Zenith+ Card
+
+    SavingsVariantRate:
+      type: object
+      required: [effective_from, residency, account_category, variant_name, balance_metric, source_page]
+      properties:
+        effective_from:
+          type: string
+          format: date
+        residency:
+          type: string
+          enum: [DOMESTIC, NRE_NRO]
+        account_category:
+          type: string
+          enum: [SAVINGS, CURRENT]
+        variant_name:
+          type: string
+          example: Value Savings Account
+        urban_min_balance:
+          type: integer
+          nullable: true
+          example: 10000
+        core_min_balance:
+          type: integer
+          nullable: true
+          example: 5000
+        balance_metric:
+          type: string
+          enum: [AMB, AQB, NIL, UNSPECIFIED]
+          example: AMB
+        source_page:
+          type: integer
+
+    SavingsInterestSlab:
+      type: object
+      required: [effective_from, residency, slab_code, slab_label, min_balance_inr, source_page]
+      properties:
+        effective_from:
+          type: string
+          format: date
+        residency:
+          type: string
+        slab_code:
+          type: string
+          example: (c)
+        slab_label:
+          type: string
+          example: For incremental balances from INR 3 Lakhs to less than INR 5 Lakhs
+        min_balance_inr:
+          type: integer
+          example: 300000
+        max_balance_inr:
+          type: integer
+          nullable: true
+          example: 500000
+        rate_pct:
+          type: number
+          nullable: true
+          example: 2.75
+        special_note:
+          type: string
+        source_page:
+          type: integer
+
+    SavingsInterestCalc:
+      type: object
+      required: [residency, balance_inr, total_annual_interest, effective_rate_pct, contact_branch_required, breakdown]
+      properties:
+        residency:
+          type: string
+          example: DOMESTIC
+        balance_inr:
+          type: integer
+          example: 400000
+        matched_slab:
+          $ref: "#/components/schemas/SavingsInterestSlab"
+        total_annual_interest:
+          type: number
+          example: 10250
+        effective_rate_pct:
+          type: number
+          example: 2.5625
+        contact_branch_required:
+          type: boolean
+        breakdown:
+          type: array
+          items:
+            type: object
+            properties:
+              slab_code:
+                type: string
+              slab_label:
+                type: string
+              amount_in_slab:
+                type: integer
+              rate_pct:
+                type: number
+                nullable: true
+              annual_interest:
+                type: number
+
+    FDRateItem:
+      type: object
+      required: [effective_from, residency, deposit_type, is_callable, customer_type, min_amount_inr, max_amount_inr, tenure_label, min_days, max_days, rate_pct, source_page]
+      properties:
+        effective_from:
+          type: string
+          format: date
+        residency:
+          type: string
+          enum: [DOMESTIC, NRO, NRE]
+        deposit_type:
+          type: string
+          enum: [CALLABLE, NON_CALLABLE]
+        is_callable:
+          type: boolean
+        customer_type:
+          type: string
+          enum: [REGULAR, SENIOR_CITIZEN]
+        min_amount_inr:
+          type: integer
+        max_amount_inr:
+          type: integer
+        tenure_label:
+          type: string
+          example: 6 Months 1 Day to 12 Months
+        min_days:
+          type: integer
+        max_days:
+          type: integer
+        rate_pct:
+          type: number
+          example: 6.85
+        source_page:
+          type: integer
+
+    FCNRRateItem:
+      type: object
+      required: [effective_from, currency, amount_band, tenure_label, min_years, rate_pct, source_page]
+      properties:
+        effective_from:
+          type: string
+          format: date
+        currency:
+          type: string
+          enum: [USD, GBP, EUR, CAD]
+        amount_band:
+          type: string
+          example: "< 500000"
+        tenure_label:
+          type: string
+        min_years:
+          type: integer
+        max_years_excl:
+          type: integer
+          nullable: true
+        rate_pct:
+          type: number
+        source_page:
+          type: integer
+
+    LoanRateItem:
+      type: object
+      required: [effective_from, id, loan_category, sub_variant, max_rate_pct, rate_display, processing_fee_text, source_page]
+      properties:
+        effective_from:
+          type: string
+          format: date
+        id:
+          type: integer
+        loan_category:
+          type: string
+          example: Vehicle Loan
+        sub_variant:
+          type: string
+          example: Car New
+        rate_type:
+          type: string
+        tenure_slab:
+          type: string
+        amount_range_text:
+          type: string
+        max_rate_pct:
+          type: number
+        rate_display:
+          type: string
+        processing_fee_text:
+          type: string
+        notes:
+          type: string
+        source_page:
+          type: integer
+
+    LockerChargeItem:
+      type: object
+      required: [effective_from, locker_size, branch_category, branch_tier_hint, annual_rent_inr, source_page]
+      properties:
+        effective_from:
+          type: string
+          format: date
+        locker_size:
+          type: string
+          enum: [SMALL, MEDIUM, FILE, LARGE, EXTRA_LARGE]
+        branch_category:
+          type: string
+          enum: [A, B, C, D]
+        branch_tier_hint:
+          type: string
+          example: Urban
+        annual_rent_inr:
+          type: integer
+          example: 2400
+        source_page:
+          type: integer
+
+    CreditCardProduct:
+      type: object
+      required: [effective_from, id, card_name, card_name_norm, fee_frequency, base_fee_inr, plus_applicable_taxes, fee_raw_text, revolving_rate_monthly, revolving_rate_annual, cash_advance_waived, source_page]
+      properties:
+        effective_from:
+          type: string
+          format: date
+        id:
+          type: integer
+        card_name:
+          type: string
+          example: Zenith+ Card
+        card_name_norm:
+          type: string
+          example: zenith plus
+        fee_frequency:
+          type: string
+          enum: [ANNUAL, MONTHLY, ONE_TIME, LIFETIME_FREE]
+        base_fee_inr:
+          type: number
+        plus_applicable_taxes:
+          type: boolean
+        fee_raw_text:
+          type: string
+        forex_markup_pct:
+          type: number
+          nullable: true
+        revolving_rate_monthly:
+          type: number
+        revolving_rate_annual:
+          type: number
+        cash_advance_waived:
+          type: boolean
+        source_page:
+          type: integer
+
+    DebitCardProduct:
+      type: object
+      required: [effective_from, id, card_name, card_name_norm, base_annual_fee_inr, waiver_conditions, cross_currency_markup, gst_note, source_page]
+      properties:
+        effective_from:
+          type: string
+          format: date
+        id:
+          type: integer
+        card_name:
+          type: string
+          example: AU Royale Debit Card
+        card_name_norm:
+          type: string
+        base_annual_fee_inr:
+          type: number
+        waiver_conditions:
+          type: string
+        cross_currency_markup:
+          type: string
+        gst_note:
+          type: string
+        source_page:
+          type: integer
+
+    TransferChargeItem:
+      type: object
+      required: [effective_from, transfer_mode, direction, fee_display, source_page]
+      properties:
+        effective_from:
+          type: string
+          format: date
+        transfer_mode:
+          type: string
+          enum: [NEFT, IMPS, RTGS]
+        direction:
+          type: string
+          enum: [INWARD, OUTWARD]
+        min_amount_inr:
+          type: integer
+          nullable: true
+        max_amount_inr:
+          type: integer
+          nullable: true
+        fee_amount_inr:
+          type: number
+          nullable: true
+        fee_display:
+          type: string
+        source_page:
+          type: integer
+
+    ServiceChargeItem:
+      type: object
+      required: [effective_from, id, service_category, charge_name, direction_or_scope, fee_display, source_page]
+      properties:
+        effective_from:
+          type: string
+          format: date
+        id:
+          type: integer
+        service_category:
+          type: string
+        charge_name:
+          type: string
+        direction_or_scope:
+          type: string
+        min_amount_inr:
+          type: integer
+          nullable: true
+        max_amount_inr:
+          type: integer
+          nullable: true
+        fee_amount_inr:
+          type: number
+          nullable: true
+        fee_display:
+          type: string
+        source_page:
+          type: integer
+
+    KBProductSummary:
+      type: object
+      required: [id, category, name, target_segment, onboarding_status, zero_balance, has_lounge, has_cashback, has_rm, summary_text]
+      properties:
+        id:
+          type: string
+          example: au_royale_savings
+        category:
+          type: string
+          enum: [savings_account, current_account, term_deposit]
+        name:
+          type: string
+          example: AU Royale Savings Account
+        target_segment:
+          type: string
+        onboarding_status:
+          type: string
+          example: active
+        zero_balance:
+          type: boolean
+        balance_metric:
+          type: string
+        min_balance_inr:
+          type: integer
+          nullable: true
+        max_rate_pct:
+          type: number
+          nullable: true
+        has_lounge:
+          type: boolean
+        has_cashback:
+          type: boolean
+        locker_discount_pct:
+          type: integer
+          nullable: true
+        has_rm:
+          type: boolean
+        summary_text:
+          type: string
+
+    KBDataQualityFlag:
+      type: object
+      required: [id, severity, status, issue, resolution_applied]
+      properties:
+        id:
+          type: string
+          example: dq_005
+        severity:
+          type: string
+        status:
+          type: string
+          example: active_notice
+        product_id:
+          type: string
+          nullable: true
+        issue:
+          type: string
+        resolution_applied:
+          type: string
+
+    KBSearchHit:
+      type: object
+      required: [id, category, name, target_segment, onboarding_status, summary_text, snippet]
+      properties:
+        id:
+          type: string
+        category:
+          type: string
+        name:
+          type: string
+        target_segment:
+          type: string
+        onboarding_status:
+          type: string
+        summary_text:
+          type: string
+        snippet:
+          type: string
+
+    AssetProductResult:
+      type: object
+      required: [product]
+      properties:
+        product:
+          type: object
+          description: Full LoanProduct JSON payload
+        matched_sub_product:
+          type: object
+          description: Present when resolved via a child sub_product ID (e.g. lease_rental_discounting)
+
+    AssetFilterResult:
+      type: object
+      required: [mode, count, items]
+      properties:
+        mode:
+          type: string
+          enum: [full, compact]
+        count:
+          type: integer
+        items:
+          type: array
+          items:
+            type: object
+
+    AssetSearchResult:
+      type: object
+      required: [id, name, bm25_rank, payload]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        bm25_rank:
+          type: number
+        payload:
+          type: object
+
+    WealthProductResult:
+      type: object
+      required: [product]
+      properties:
+        product:
+          type: object
+          description: Full Wealth/Insurance product JSON payload
+        matched_sub_plan:
+          type: object
+          description: Present when resolved via a child insurance sub_plan ID (e.g. health_top_up_plan)
+        amc_completeness_notice:
+          type: string
+          description: Present for au_mutual_funds reminding callers that 28 of 38 AMCs are listed
+
+    WealthSearchResult:
+      type: object
+      required: [id, name, bm25_rank, payload]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        bm25_rank:
+          type: number
+        payload:
+          type: object
+        amc_completeness_notice:
+          type: string
+
+    CreditCardKBDetailsResult:
+      type: object
+      required: [card_id, card_name, card_name_norm, aliases]
+      properties:
+        card_id:
+          type: integer
+          example: 25
+        card_name:
+          type: string
+          example: AU Laksya Credit Card
+        card_name_norm:
+          type: string
+          example: laksya
+        aliases:
+          type: string
+          example: laksya lakshay lakshya AU Laksya Credit Card
+        details:
+          type: object
+          description: Full structured payload when section is omitted or "all"
+        section:
+          type: string
+          description: Requested slice name when section is provided
+        data:
+          description: Sliced section JSON when section is provided
+
+    CreditCardKBSearchResult:
+      type: object
+      required: [card_id, card_name, card_name_norm, aliases, bm25_rank, snippet, details]
+      properties:
+        card_id:
+          type: integer
+        card_name:
+          type: string
+        card_name_norm:
+          type: string
+        aliases:
+          type: string
+        bm25_rank:
+          type: number
+        snippet:
+          type: string
+        details:
+          type: object
+
+  responses:
+    BadRequest:
+      description: Invalid request body or query parameter
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    Unauthorized:
+      description: Missing or invalid Bearer token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    Forbidden:
+      description: Token does not match {cif_id}
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    Conflict:
+      description: State conflict (e.g. ambiguous last4 or permanently blocked card)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+    ConfirmationRequired:
+      description: Explicit confirmation (confirmed=true) required
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/APIError"
+
+  parameters:
+    CifID:
+      name: cif_id
+      in: path
+      required: true
+      schema:
+        type: string
+      example: CIF100001
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 5
+    TxnTypeFilter:
+      name: type
+      in: query
+      required: false
+      schema:
+        type: string
+        enum: [CREDIT, DEBIT]
+
+paths:
+  /health:
+    get:
+      tags: [Ops]
+      summary: Service health check
+      responses:
+        "200":
+          description: Service is running
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: "#/components/schemas/HealthData"
+
+  /api/v1/db-check:
+    get:
+      tags: [Ops]
+      summary: SQLite connectivity check
+      responses:
+        "200":
+          description: SQLite connected
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: "#/components/schemas/DBCheckData"
+        "503":
+          description: SQLite unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIError"
+
+  /api/v1/auth/verify:
+    post:
+      tags: [Auth]
+      summary: Verify caller identity (full name + mobile number) and fetch context
+      description: >
+        Verifies the caller against customers using case-insensitive trimmed customer_name
+        and mobile_no. Returns a Bearer token plus the full CustomerContext bundle in one call.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthVerifyRequest"
+      responses:
+        "200":
+          description: Verified; returns token and full CustomerContext
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: "#/components/schemas/AuthVerifyData"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: Name and mobile number did not match
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIError"
+
+  /api/v1/customers/{cif_id}/context:
+    get:
+      tags: [Customer Reads]
+      summary: Fetch full customer context bundle
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CifID"
+      responses:
+        "200":
+          description: Full customer summary including savings accounts with last 5 txns each
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: "#/components/schemas/CustomerContext"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/customers/{cif_id}/accounts:
+    get:
+      tags: [Customer Reads]
+      summary: List customer savings accounts and current balances
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CifID"
+      responses:
+        "200":
+          description: List of savings accounts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SavingsAccount"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/customers/{cif_id}/accounts/{account_ref}/transactions:
+    get:
+      tags: [Customer Reads]
+      summary: Fetch recent transactions for a specific savings account
+      description: account_ref accepts either the full account number or its trailing 4 digits (e.g. "0008").
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CifID"
+        - name: account_ref
+          in: path
+          required: true
+          schema:
+            type: string
+          example: "0008"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/TxnTypeFilter"
+      responses:
+        "200":
+          description: Account transactions sorted newest-first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Transaction"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/v1/customers/{cif_id}/transactions:
+    get:
+      tags: [Customer Reads]
+      summary: Fetch recent transactions across all of the customer's accounts
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CifID"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/TxnTypeFilter"
+      responses:
+        "200":
+          description: Transactions sorted newest-first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Transaction"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/customers/{cif_id}/fd:
+    get:
+      tags: [Customer Reads]
+      summary: List customer fixed deposits
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CifID"
+      responses:
+        "200":
+          description: Fixed deposit list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FixedDeposit"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/customers/{cif_id}/loans:
+    get:
+      tags: [Customer Reads]
+      summary: List customer loans and EMI details
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CifID"
+      responses:
+        "200":
+          description: Loan list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Loan"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/customers/{cif_id}/cards:
+    get:
+      tags: [Customer Reads]
+      summary: List customer debit and credit cards
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CifID"
+      responses:
+        "200":
+          description: Debit and credit cards
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: "#/components/schemas/CardsResponseData"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/customers/{cif_id}/debit-cards/controls:
+    patch:
+      tags: [Card Controls]
+      summary: Enable or disable debit card channels (ECOM, POS, ATM)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CifID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DebitControlsRequest"
+      responses:
+        "200":
+          description: Updated channel flags
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: "#/components/schemas/DebitControlsResponseData"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "428":
+          $ref: "#/components/responses/ConfirmationRequired"
+
+  /api/v1/customers/{cif_id}/debit-cards/block:
+    post:
+      tags: [Card Controls]
+      summary: Temporarily or permanently block a debit card
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CifID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CardBlockRequest"
+      responses:
+        "200":
+          description: Debit card blocked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: "#/components/schemas/CardStatusResponseData"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "428":
+          $ref: "#/components/responses/ConfirmationRequired"
+
+  /api/v1/customers/{cif_id}/debit-cards/unblock:
+    post:
+      tags: [Card Controls]
+      summary: Unblock a temporarily blocked debit card
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CifID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CardUnblockRequest"
+      responses:
+        "200":
+          description: Debit card set to ACTIVE
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: "#/components/schemas/CardStatusResponseData"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/ConfirmationRequired"
+
+  /api/v1/customers/{cif_id}/credit-cards/block:
+    post:
+      tags: [Card Controls]
+      summary: Temporarily or permanently block a credit card
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CifID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CardBlockRequest"
+      responses:
+        "200":
+          description: Credit card blocked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: "#/components/schemas/CardStatusResponseData"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "428":
+          $ref: "#/components/responses/ConfirmationRequired"
+
+  /api/v1/customers/{cif_id}/credit-cards/unblock:
+    post:
+      tags: [Card Controls]
+      summary: Unblock a temporarily blocked credit card
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/CifID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CardUnblockRequest"
+      responses:
+        "200":
+          description: Credit card set to ACTIVE
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: "#/components/schemas/CardStatusResponseData"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "428":
+          $ref: "#/components/responses/ConfirmationRequired"
+
+  /api/v1/audit/logs:
+    post:
+      tags: [Audit]
+      summary: Append an audit log entry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuditLog"
+      responses:
+        "201":
+          description: Audit entry logged
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: "#/components/schemas/AuditCreateData"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+    get:
+      tags: [Audit]
+      summary: List recent audit log entries (latest 50)
+      parameters:
+        - name: cif_id
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Audit log entries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditLog"
+
+  /api/v1/rates/meta:
+    get:
+      tags: [Rates & Charges]
+      summary: Get active Rates-at-a-Glance document metadata & effective date
+      responses:
+        "200":
+          description: Active rate schedule metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/RateDocument"
+
+  /api/v1/rates/search:
+    get:
+      tags: [Rates & Charges]
+      summary: Fuzzy FTS5 product search for voice transcripts
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+          example: zenith plus
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [CREDIT_CARD, DEBIT_CARD, SAVINGS, LOAN]
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Matching product entities
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ProductSearchHit"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/rates/savings/variants:
+    get:
+      tags: [Rates & Charges]
+      summary: Minimum balance rules (AMB/AQB/NIL) by savings or current account variant
+      parameters:
+        - name: residency
+          in: query
+          schema:
+            type: string
+            enum: [DOMESTIC, NRE_NRO]
+        - name: category
+          in: query
+          schema:
+            type: string
+            enum: [SAVINGS, CURRENT]
+        - name: variant
+          in: query
+          description: Substring match (e.g. Value, Royale, BSBDA, Digital)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Matching account variants
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SavingsVariantRate"
+
+  /api/v1/rates/savings/interest:
+    get:
+      tags: [Rates & Charges]
+      summary: Savings account incremental interest slabs (and exact interest calculation if balance is given)
+      parameters:
+        - name: residency
+          in: query
+          schema:
+            type: string
+            enum: [DOMESTIC, NRE_NRO]
+            default: DOMESTIC
+        - name: balance
+          in: query
+          description: Optional INR balance to compute exact incremental annual interest and effective rate
+          schema:
+            type: integer
+            example: 400000
+      responses:
+        "200":
+          description: Slab list or calculated breakdown (when balance is supplied)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    oneOf:
+                      - type: array
+                        items:
+                          $ref: "#/components/schemas/SavingsInterestSlab"
+                      - $ref: "#/components/schemas/SavingsInterestCalc"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/rates/fd:
+    get:
+      tags: [Rates & Charges]
+      summary: Retail Fixed Deposit interest rates by residency, customer type, callable flag, and tenure
+      parameters:
+        - name: residency
+          in: query
+          schema:
+            type: string
+            enum: [DOMESTIC, NRO, NRE]
+        - name: customer_type
+          in: query
+          schema:
+            type: string
+            enum: [REGULAR, SENIOR_CITIZEN]
+        - name: callable
+          in: query
+          schema:
+            type: boolean
+        - name: days
+          in: query
+          schema:
+            type: integer
+        - name: months
+          in: query
+          description: Convenience alias converted to days (12 -> 365, otherwise months*30)
+          schema:
+            type: integer
+        - name: years
+          in: query
+          description: Convenience alias converted to days (years*365)
+          schema:
+            type: integer
+        - name: overview
+          in: query
+          description: Set true for pivoted overview table view
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Matching FD rates
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FDRateItem"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/rates/fcnr:
+    get:
+      tags: [Rates & Charges]
+      summary: FCNR (B) foreign currency deposit rates
+      parameters:
+        - name: currency
+          in: query
+          schema:
+            type: string
+            enum: [USD, GBP, EUR, CAD]
+        - name: years
+          in: query
+          schema:
+            type: integer
+        - name: amount_band
+          in: query
+          schema:
+            type: string
+        - name: overview
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Matching FCNR rates
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FCNRRateItem"
+
+  /api/v1/rates/loans:
+    get:
+      tags: [Rates & Charges]
+      summary: Loan interest rates and processing fees by loan category or variant
+      parameters:
+        - name: category
+          in: query
+          schema:
+            type: string
+          example: Vehicle Loan
+        - name: variant
+          in: query
+          schema:
+            type: string
+          example: Car New
+        - name: rate_type
+          in: query
+          schema:
+            type: string
+            enum: [FIXED, FLOATING]
+        - name: overview
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Matching loan rates
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LoanRateItem"
+
+  /api/v1/rates/lockers:
+    get:
+      tags: [Rates & Charges]
+      summary: Annual safe-deposit locker rent by locker size and branch tier
+      parameters:
+        - name: size
+          in: query
+          schema:
+            type: string
+            enum: [SMALL, MEDIUM, FILE, LARGE, EXTRA_LARGE]
+        - name: branch_category
+          in: query
+          schema:
+            type: string
+            enum: [A, B, C, D]
+        - name: branch_tier
+          in: query
+          description: Metro, Urban, Semi Urban, or Rural
+          schema:
+            type: string
+        - name: overview
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Matching locker rent rows
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LockerChargeItem"
+
+  /api/v1/rates/credit-cards:
+    get:
+      tags: [Rates & Charges]
+      summary: Credit card annual fees, forex markup, and revolving interest rates
+      parameters:
+        - name: name
+          in: query
+          description: Card name or alias (e.g. zenith+, altura plus, ixigo)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Matching credit card products
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CreditCardProduct"
+
+  /api/v1/rates/debit-cards:
+    get:
+      tags: [Rates & Charges]
+      summary: Debit card annual fees, account waivers, and cross-currency markup
+      parameters:
+        - name: name
+          in: query
+          description: Card name (e.g. royale, platinum, rupay classic)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Matching debit card products
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DebitCardProduct"
+
+  /api/v1/rates/transfers:
+    get:
+      tags: [Rates & Charges]
+      summary: NEFT, IMPS, and RTGS transfer charges by direction and transaction amount
+      parameters:
+        - name: mode
+          in: query
+          schema:
+            type: string
+            enum: [NEFT, IMPS, RTGS]
+        - name: direction
+          in: query
+          schema:
+            type: string
+            enum: [INWARD, OUTWARD]
+        - name: amount
+          in: query
+          description: Optional INR transfer amount to filter exact slab
+          schema:
+            type: integer
+            example: 50000
+      responses:
+        "200":
+          description: Matching transfer fee slabs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TransferChargeItem"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/rates/charges:
+    get:
+      tags: [Rates & Charges]
+      summary: General service, cheque, draft, and card-other charges
+      parameters:
+        - name: category
+          in: query
+          schema:
+            type: string
+            enum: [NEFT, IMPS, RTGS, CREDIT_CARD_OTHER, DEBIT_CARD_OTHER, DRAFTS_TT_MT, OUTSTATION_CHEQUE, CHEQUE_RETURN, CHEQUE_BOOK, NO_DUES_CERTIFICATE]
+        - name: scope
+          in: query
+          schema:
+            type: string
+        - name: q
+          in: query
+          description: Keyword search on charge name or fee text (e.g. late payment, replacement)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Matching service charges
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ServiceChargeItem"
+
+  /api/v1/kb/products:
+    get:
+      tags: [CASA & TD Knowledge Base]
+      summary: Filter CASA & Term Deposit products by category, zero-balance, lounge, cashback, RM, AMB cap, or onboarding status
+      parameters:
+        - name: category
+          in: query
+          schema:
+            type: string
+            enum: [savings_account, current_account, term_deposit]
+        - name: zero_balance
+          in: query
+          schema:
+            type: boolean
+        - name: lounge
+          in: query
+          schema:
+            type: boolean
+        - name: cashback
+          in: query
+          schema:
+            type: boolean
+        - name: rm
+          in: query
+          schema:
+            type: boolean
+        - name: locker_discount
+          in: query
+          schema:
+            type: boolean
+        - name: max_amb
+          in: query
+          schema:
+            type: integer
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, discontinued, select_branches_only, discretionary]
+        - name: segment
+          in: query
+          schema:
+            type: string
+        - name: summary
+          in: query
+          description: Set true for compact KBProductSummary objects (recommended for voice agent listing)
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Filtered product summaries or full JSON profiles
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/KBProductSummary"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/kb/products/{id}:
+    get:
+      tags: [CASA & TD Knowledge Base]
+      summary: Fetch full product profile (or a single section) plus matching data quality flags
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: au_royale_savings
+        - name: section
+          in: query
+          description: Optional slice (balance, interest, debit_card, lounge, locker, cashback, fees, limits, insurance, family, eligibility, documents, benefits, exclusions, conditions, ideal, faqs, status, tax, nri)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Product profile (or sliced section) and associated data quality flags
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+
+  /api/v1/assets/products:
+    get:
+      tags: [Assets (Loans) Knowledge Base]
+      summary: Filter loan portfolios via indexed virtual generated columns (returns full payloads if <=2 match, compact projections if >2)
+      parameters:
+        - name: category
+          in: query
+          schema:
+            type: string
+            enum: [personal_loan, home_loan, vehicle_loan, loan_against_vehicle, micro_business_loan, working_capital_loan, business_term_loan, business_vehicle_loan, gold_loan]
+        - name: collateral_required
+          in: query
+          description: Set "no" to include both unsecured ("no") and conditional collateral-free products (e.g. Overdraft up to Rs 2 Cr)
+          schema:
+            type: string
+            enum: [yes, no, conditional]
+        - name: no_credit_history_ok
+          in: query
+          schema:
+            type: boolean
+        - name: no_income_proof_only
+          in: query
+          schema:
+            type: boolean
+        - name: min_amount_lte
+          in: query
+          schema:
+            type: number
+        - name: age
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Filtered loan products (full or compact mode)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/AssetFilterResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/assets/products/{id}:
+    get:
+      tags: [Assets (Loans) Knowledge Base]
+      summary: Fetch a loan portfolio by parent ID or resolve a child sub-product ID (e.g. lease_rental_discounting, tractor_loan)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: au_personal_loan
+      responses:
+        "200":
+          description: Full loan product payload (plus matched_sub_product when queried by sub_id)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/AssetProductResult"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/assets/search:
+    get:
+      tags: [Assets (Loans) Knowledge Base]
+      summary: Full-text FTS5 (porter unicode61 + bm25) search across all loan portfolios, FAQs, closure docs, and sub-products
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+          example: 22 carat LTV
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9
+            default: 3
+      responses:
+        "200":
+          description: Ranked and deduplicated loan search results
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AssetSearchResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/wealth/products/{id}:
+    get:
+      tags: [Wealth & Insurance KB]
+      summary: Fetch a wealth/insurance product by ID or resolve one of the 8 insurance sub-plan IDs
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: au_3_in_1_account
+      responses:
+        "200":
+          description: Full product payload (plus matched_sub_plan when resolved by sub_id)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/WealthProductResult"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/wealth/search:
+    get:
+      tags: [Wealth & Insurance KB]
+      summary: Full-text FTS5 (porter unicode61 + bm25) search across Mutual Funds, 3-in-1 Account, Life Insurance, and Health Insurance
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+          example: ARN-124591
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 4
+            default: 2
+      responses:
+        "200":
+          description: Ranked wealth/insurance search results
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WealthSearchResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/kb/search:
+    get:
+      tags: [CASA & TD Knowledge Base]
+      summary: Full-text FTS5 search across product names, benefits, eligibility, and FAQs
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+          example: medibuddy
+        - name: category
+          in: query
+          schema:
+            type: string
+            enum: [savings_account, current_account, term_deposit]
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Ranked FTS5 matches with snippet
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/KBSearchHit"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/kb/compare:
+    get:
+      tags: [CASA & TD Knowledge Base]
+      summary: Side-by-side comparison of 2 to 5 CASA/TD products
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          description: Comma-separated product IDs (e.g. au_value_savings,au_royale_savings)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Normalized comparison objects
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/kb/category/{category}:
+    get:
+      tags: [CASA & TD Knowledge Base]
+      summary: Category-level shared guidance (current accounts shared features/eligibility, term deposits overview/senior benefits) plus product summaries
+      parameters:
+        - name: category
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [savings_account, current_account, term_deposit]
+      responses:
+        "200":
+          description: Category overview and product list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+
+  /api/v1/assets/products:
+    get:
+      tags: [Assets (Loans) Knowledge Base]
+      summary: Filter loan portfolios via indexed virtual generated columns (returns full payloads if <=2 match, compact projections if >2)
+      parameters:
+        - name: category
+          in: query
+          schema:
+            type: string
+            enum: [personal_loan, home_loan, vehicle_loan, loan_against_vehicle, micro_business_loan, working_capital_loan, business_term_loan, business_vehicle_loan, gold_loan]
+        - name: collateral_required
+          in: query
+          description: Set "no" to include both unsecured ("no") and conditional collateral-free products (e.g. Overdraft up to Rs 2 Cr)
+          schema:
+            type: string
+            enum: [yes, no, conditional]
+        - name: no_credit_history_ok
+          in: query
+          schema:
+            type: boolean
+        - name: no_income_proof_only
+          in: query
+          schema:
+            type: boolean
+        - name: min_amount_lte
+          in: query
+          schema:
+            type: number
+        - name: age
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Filtered loan products (full or compact mode)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/AssetFilterResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/assets/products/{id}:
+    get:
+      tags: [Assets (Loans) Knowledge Base]
+      summary: Fetch a loan portfolio by parent ID or resolve a child sub-product ID (e.g. lease_rental_discounting, tractor_loan)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: au_personal_loan
+      responses:
+        "200":
+          description: Full loan product payload (plus matched_sub_product when queried by sub_id)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/AssetProductResult"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/assets/search:
+    get:
+      tags: [Assets (Loans) Knowledge Base]
+      summary: Full-text FTS5 (porter unicode61 + bm25) search across all loan portfolios, FAQs, closure docs, and sub-products
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+          example: 22 carat LTV
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9
+            default: 3
+      responses:
+        "200":
+          description: Ranked and deduplicated loan search results
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AssetSearchResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/wealth/products/{id}:
+    get:
+      tags: [Wealth & Insurance KB]
+      summary: Fetch a wealth/insurance product by ID or resolve one of the 8 insurance sub-plan IDs
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: au_3_in_1_account
+      responses:
+        "200":
+          description: Full product payload (plus matched_sub_plan when resolved by sub_id)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/WealthProductResult"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/wealth/search:
+    get:
+      tags: [Wealth & Insurance KB]
+      summary: Full-text FTS5 (porter unicode61 + bm25) search across Mutual Funds, 3-in-1 Account, Life Insurance, and Health Insurance
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+          example: ARN-124591
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 4
+            default: 2
+      responses:
+        "200":
+          description: Ranked wealth/insurance search results
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WealthSearchResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/kb/flags:
+    get:
+      tags: [CASA & TD Knowledge Base]
+      summary: List catalog metadata, data quality notices (e.g. discontinued products/benefits), and referenced missing products
+      parameters:
+        - name: product_id
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active_notice, resolved]
+      responses:
+        "200":
+          description: Metadata and quality flags
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+
+  /api/v1/assets/products:
+    get:
+      tags: [Assets (Loans) Knowledge Base]
+      summary: Filter loan portfolios via indexed virtual generated columns (returns full payloads if <=2 match, compact projections if >2)
+      parameters:
+        - name: category
+          in: query
+          schema:
+            type: string
+            enum: [personal_loan, home_loan, vehicle_loan, loan_against_vehicle, micro_business_loan, working_capital_loan, business_term_loan, business_vehicle_loan, gold_loan]
+        - name: collateral_required
+          in: query
+          description: Set "no" to include both unsecured ("no") and conditional collateral-free products (e.g. Overdraft up to Rs 2 Cr)
+          schema:
+            type: string
+            enum: [yes, no, conditional]
+        - name: no_credit_history_ok
+          in: query
+          schema:
+            type: boolean
+        - name: no_income_proof_only
+          in: query
+          schema:
+            type: boolean
+        - name: min_amount_lte
+          in: query
+          schema:
+            type: number
+        - name: age
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Filtered loan products (full or compact mode)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/AssetFilterResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/assets/products/{id}:
+    get:
+      tags: [Assets (Loans) Knowledge Base]
+      summary: Fetch a loan portfolio by parent ID or resolve a child sub-product ID (e.g. lease_rental_discounting, tractor_loan)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: au_personal_loan
+      responses:
+        "200":
+          description: Full loan product payload (plus matched_sub_product when queried by sub_id)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/AssetProductResult"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/assets/search:
+    get:
+      tags: [Assets (Loans) Knowledge Base]
+      summary: Full-text FTS5 (porter unicode61 + bm25) search across all loan portfolios, FAQs, closure docs, and sub-products
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+          example: 22 carat LTV
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9
+            default: 3
+      responses:
+        "200":
+          description: Ranked and deduplicated loan search results
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AssetSearchResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/wealth/products/{id}:
+    get:
+      tags: [Wealth & Insurance KB]
+      summary: Fetch a wealth/insurance product by ID or resolve one of the 8 insurance sub-plan IDs
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: au_3_in_1_account
+      responses:
+        "200":
+          description: Full product payload (plus matched_sub_plan when resolved by sub_id)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/WealthProductResult"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/wealth/search:
+    get:
+      tags: [Wealth & Insurance KB]
+      summary: Full-text FTS5 (porter unicode61 + bm25) search across Mutual Funds, 3-in-1 Account, Life Insurance, and Health Insurance
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+          example: ARN-124591
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 4
+            default: 2
+      responses:
+        "200":
+          description: Ranked wealth/insurance search results
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WealthSearchResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+
+  /api/v1/credit-cards/details:
+    get:
+      tags: [Credit Card KB]
+      summary: Get full or section-sliced AU credit card knowledge base details (supports aliases such as laksya, lakshay, lakshya)
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema:
+            type: string
+          example: laksya
+        - name: section
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, eligibility, fees, features, rewards, lounge, emi, insurance, welcome, faq, faqs]
+          example: rewards
+      responses:
+        "200":
+          description: Full or sliced credit card knowledge base record
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: "#/components/schemas/CreditCardKBDetailsResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/credit-cards/search:
+    get:
+      tags: [Credit Card KB]
+      summary: Full-text FTS5 (porter unicode61 + bm25) search across credit card features, rewards, eligibility, fees, and FAQs
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+          example: lounge 50000
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 25
+            default: 5
+      responses:
+        "200":
+          description: Ranked credit card knowledge base matches
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CreditCardKBSearchResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"

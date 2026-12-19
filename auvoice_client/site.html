@@ -1,0 +1,837 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dual-Track Live Voice Waveform</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+                    },
+                },
+            },
+        };
+    </script>
+    <style>
+        /* Custom subtle range slider styling */
+        input[type='range'] {
+            -webkit-appearance: none;
+            appearance: none;
+            background: transparent;
+            cursor: pointer;
+        }
+
+        input[type='range']::-webkit-slider-runnable-track {
+            height: 4px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.16);
+        }
+
+        input[type='range']::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 13px;
+            height: 13px;
+            border-radius: 50%;
+            background: #e5e7eb;
+            margin-top: -4.5px;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+            transition: transform 0.12s ease, background-color 0.12s ease;
+        }
+
+        input[type='range']::-webkit-slider-thumb:hover {
+            transform: scale(1.15);
+            background: #ffffff;
+        }
+
+        input[type='range']::-moz-range-track {
+            height: 4px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.16);
+        }
+
+        input[type='range']::-moz-range-thumb {
+            width: 13px;
+            height: 13px;
+            border: none;
+            border-radius: 50%;
+            background: #e5e7eb;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+        }
+
+        /* Ambient studio desk gradient fallback when webcam is off */
+        .studio-backdrop {
+            background:
+                radial-gradient(ellipse 75% 55% at 50% 44%, rgba(56, 52, 48, 0.34) 0%, rgba(18, 19, 22, 0.92) 70%, #101114 100%),
+                linear-gradient(180deg, #1b1a19 0%, #121316 58%, #18191d 100%);
+        }
+    </style>
+</head>
+
+<body
+    class="bg-[#121316] text-gray-200 font-sans antialiased selection:bg-emerald-500/20 selection:text-emerald-200 overflow-hidden h-screen w-screen flex flex-col justify-between relative">
+
+    <!-- Optional Live Camera Backdrop (Blurred subtly behind dark scrim to replicate demo video overlay) -->
+    <div id="backdropContainer" class="fixed inset-0 pointer-events-none z-0 overflow-hidden studio-backdrop">
+        <video id="webcamVideo" autoplay playsinline muted
+            class="hidden w-full h-full object-cover scale-105 blur-[6px] brightness-[0.42] contrast-[1.05] transition-opacity duration-500"></video>
+        <!-- Subtle cinematic vignette & horizontal desk horizon tint -->
+        <div class="absolute inset-0 bg-gradient-to-b from-black/35 via-black/25 to-black/65"></div>
+    </div>
+
+    <!-- Top Minimal Status / Toast Bar -->
+    <header class="relative z-10 w-full px-4 sm:px-8 pt-5 flex items-center justify-between gap-4">
+        <div class="flex items-center gap-2.5 text-xs text-gray-400">
+            <span id="statusDot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+            <span id="statusText" class="tracking-wide font-medium text-gray-300">Demo Conversation Loop Active</span>
+        </div>
+
+        <!-- Non-blocking Inline Notification Banner -->
+        <div id="toastBanner"
+            class="hidden items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 backdrop-blur-md border border-white/15 text-xs text-gray-200 shadow-lg transition-all duration-300">
+            <span id="toastMessage"></span>
+        </div>
+
+        <div class="hidden sm:flex items-center gap-2 text-xs text-gray-400">
+            <span class="px-2.5 py-1 rounded-full bg-white/[0.05] border border-white/[0.08]">
+                Click bottom label to rename
+            </span>
+        </div>
+    </header>
+
+    <!-- Main Dual-Track Waveform Stage -->
+    <main class="relative z-10 flex-1 w-full flex items-center justify-center px-3 sm:px-8 md:px-14">
+        <div class="w-full max-w-[1220px] flex items-center gap-3 sm:gap-6 md:gap-8">
+
+            <!-- Left Track Labels Column (Aligned precisely with Canvas Track Baselines) -->
+            <div
+                class="flex flex-col justify-between h-[180px] sm:h-[210px] py-[28px] sm:py-[34px] shrink-0 select-none min-w-[74px] sm:min-w-[104px]">
+                <!-- Top Track Label: User -->
+                <div class="flex items-center h-8">
+                    <span id="userTrackLabel"
+                        class="text-[17px] sm:text-[21px] font-normal tracking-[-0.01em] text-[#dcebe2] transition-colors">
+                        User
+                    </span>
+                </div>
+
+                <!-- Bottom Track Label: Editable Agent / GPT Live -->
+                <div class="flex items-center h-8 group relative">
+                    <button id="agentLabelBtn" type="button" title="Click to edit label or switch preset"
+                        class="text-left text-[17px] sm:text-[21px] font-normal tracking-[-0.01em] text-[#cadbeb] hover:text-white focus:outline-none rounded-md px-1 -mx-1 transition-colors flex items-center gap-1.5">
+                        <span id="agentLabelText">GPT Live</span>
+                        <svg class="w-3.5 h-3.5 opacity-0 group-hover:opacity-60 transition-opacity text-gray-400"
+                            viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M12 20h9" />
+                            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                        </svg>
+                    </button>
+
+                    <!-- Inline Input when Editing -->
+                    <input id="agentLabelInput" type="text" maxlength="18" value="GPT Live"
+                        class="hidden w-28 sm:w-32 bg-white/10 text-white text-[17px] sm:text-[20px] font-normal tracking-[-0.01em] rounded-lg px-2 py-0.5 border border-white/25 focus:outline-none focus:border-sky-300/70" />
+
+                    <!-- Quick Label Preset Pills on Hover/Focus -->
+                    <div id="labelPresets"
+                        class="hidden group-hover:flex items-center gap-1 absolute left-0 -bottom-7 z-20 bg-[#181a1f]/95 border border-white/10 rounded-full px-2 py-0.5 shadow-xl">
+                        <button type="button" data-preset="GPT Live"
+                            class="preset-chip text-[10px] px-1.5 py-0.5 rounded-full text-gray-300 hover:bg-white/15">GPT
+                            Live</button>
+                        <button type="button" data-preset="Agent"
+                            class="preset-chip text-[10px] px-1.5 py-0.5 rounded-full text-gray-300 hover:bg-white/15">Agent</button>
+                        <button type="button" data-preset="AI"
+                            class="preset-chip text-[10px] px-1.5 py-0.5 rounded-full text-gray-300 hover:bg-white/15">AI</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- High-DPI Responsive Waveform Canvas Wrapper -->
+            <div id="canvasWrapper" class="relative flex-1 h-[180px] sm:h-[210px] overflow-hidden">
+                <canvas id="waveformCanvas" class="w-full h-full block"></canvas>
+            </div>
+
+        </div>
+    </main>
+
+    <!-- Minimal Floating Control Bar -->
+    <footer class="relative z-10 w-full px-3 sm:px-6 pb-5 sm:pb-7 flex justify-center">
+        <div
+            class="w-full max-w-4xl bg-[#18191e]/85 backdrop-blur-xl border border-white/[0.1] rounded-2xl sm:rounded-full px-4 py-3 sm:px-5 sm:py-2.5 shadow-[0_16px_40px_rgba(0,0,0,0.55)] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+
+            <!-- Primary Action Buttons -->
+            <div class="flex items-center gap-2 flex-wrap">
+                <!-- Start / Stop Microphone -->
+                <button id="micToggleBtn" type="button"
+                    class="flex items-center gap-2 px-4 py-2 rounded-full text-xs sm:text-sm font-medium bg-white text-gray-950 hover:bg-gray-100 active:scale-[0.98] transition-all shadow-sm cursor-pointer">
+                    <span id="micIcon">
+                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                            stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                            <line x1="12" x2="12" y1="19" y2="22" />
+                        </svg>
+                    </span>
+                    <span id="micBtnLabel">Start Microphone</span>
+                </button>
+
+                <!-- Trigger Agent Reply / Barge-In Demo -->
+                <button id="bargeInBtn" type="button"
+                    class="flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs sm:text-sm font-medium bg-white/[0.08] hover:bg-white/[0.14] text-gray-200 border border-white/[0.08] active:scale-[0.98] transition-all cursor-pointer">
+                    <svg class="w-3.5 h-3.5 text-sky-300" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="2">
+                        <polygon points="5 3 19 12 5 21 5 3" />
+                    </svg>
+                    <span id="bargeInBtnLabel">Trigger Barge-In Demo</span>
+                </button>
+            </div>
+
+            <!-- Sliders & Camera Backdrop Toggle -->
+            <div class="flex items-center gap-4 sm:gap-5 flex-wrap">
+                <!-- Noise Gate / Sensitivity Slider -->
+                <label class="flex items-center gap-2 text-xs text-gray-400 select-none">
+                    <span class="whitespace-nowrap">Noise Gate</span>
+                    <input id="noiseGateSlider" type="range" min="0.005" max="0.12" step="0.002" value="0.022"
+                        class="w-20 sm:w-24" />
+                    <span id="noiseGateValue" class="w-8 text-[11px] font-mono text-gray-300">22%</span>
+                </label>
+
+                <!-- Scroll Speed Slider -->
+                <label class="flex items-center gap-2 text-xs text-gray-400 select-none">
+                    <span class="whitespace-nowrap">Speed</span>
+                    <input id="speedSlider" type="range" min="1" max="5" step="0.5" value="2.5" class="w-16 sm:w-20" />
+                </label>
+
+                <!-- Camera Backdrop Toggle -->
+                <button id="cameraToggleBtn" type="button" aria-pressed="false"
+                    class="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-white/[0.06] hover:bg-white/[0.12] text-gray-300 border border-white/[0.08] transition-all cursor-pointer">
+                    <svg class="w-3.5 h-3.5 text-gray-400" id="cameraIcon" viewBox="0 0 24 24" fill="none"
+                        stroke="currentColor" stroke-width="2">
+                        <path
+                            d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                        <circle cx="12" cy="13" r="3" />
+                    </svg>
+                    <span>Camera Backdrop</span>
+                </button>
+            </div>
+
+        </div>
+    </footer>
+
+    <script>
+        (function () {
+            'use strict';
+
+            // ==========================================
+            // DOM Elements
+            // ==========================================
+            const canvas = document.getElementById('waveformCanvas');
+            const ctx = canvas.getContext('2d');
+            const canvasWrapper = document.getElementById('canvasWrapper');
+
+            const micToggleBtn = document.getElementById('micToggleBtn');
+            const micBtnLabel = document.getElementById('micBtnLabel');
+            const micIcon = document.getElementById('micIcon');
+            const bargeInBtn = document.getElementById('bargeInBtn');
+            const bargeInBtnLabel = document.getElementById('bargeInBtnLabel');
+            const cameraToggleBtn = document.getElementById('cameraToggleBtn');
+            const webcamVideo = document.getElementById('webcamVideo');
+
+            const noiseGateSlider = document.getElementById('noiseGateSlider');
+            const noiseGateValue = document.getElementById('noiseGateValue');
+            const speedSlider = document.getElementById('speedSlider');
+
+            const statusDot = document.getElementById('statusDot');
+            const statusText = document.getElementById('statusText');
+            const toastBanner = document.getElementById('toastBanner');
+            const toastMessage = document.getElementById('toastMessage');
+
+            const agentLabelBtn = document.getElementById('agentLabelBtn');
+            const agentLabelText = document.getElementById('agentLabelText');
+            const agentLabelInput = document.getElementById('agentLabelInput');
+            const presetChips = document.querySelectorAll('.preset-chip');
+
+            // ==========================================
+            // Visualizer Visual & Timing Configuration
+            // ==========================================
+            const BAR_WIDTH = 2.2;          // Crisp pill bar width (~2px-2.5px)
+            const BAR_GAP = 2.6;            // Spacing between vertical bars (~2.5px)
+            const BAR_STEP = BAR_WIDTH + BAR_GAP; // Total horizontal pitch per sample (4.8px)
+            const PLAYHEAD_RIGHT_MARGIN = 22; // Space on right of playhead matching screenshot
+            const MAX_BAR_HALF_HEIGHT = 34; // Maximum vertical extension above/below baseline
+
+            // State
+            let isMicActive = false;
+            let isDemoLoopActive = true;
+            let isCameraActive = false;
+            let noiseThreshold = parseFloat(noiseGateSlider.value);
+            let scrollSpeedMultiplier = parseFloat(speedSlider.value);
+
+            // Web Audio API State
+            let audioCtx = null;
+            let analyser = null;
+            let micStream = null;
+            let timeDomainData = null;
+
+            // Webcam Stream State
+            let cameraStream = null;
+
+            // Time-Series Ring / Shift History Buffers
+            // Each entry is a normalized amplitude in [0, 1], where 0 = silent (no bar drawn)
+            const MAX_HISTORY = 600;
+            let userHistory = new Array(MAX_HISTORY).fill(0);
+            let agentHistory = new Array(MAX_HISTORY).fill(0);
+
+            // Sub-pixel scroll accumulator for smooth 60fps right-to-left motion
+            let scrollAccumulator = 0;
+            let lastFrameTime = performance.now();
+
+            // Conversational Simulation & Auto-Reply State
+            let simClock = 0;
+            let manualBargeInTimer = 0;
+            let agentReplyQueueTimer = 0;
+            let userWasSpeakingRecently = false;
+            let silenceFramesAfterSpeech = 0;
+
+            // ==========================================
+            // Helper: Non-blocking Toast Notification
+            // ==========================================
+            let toastTimeout = null;
+            function showToast(msg, durationMs = 4200) {
+                toastMessage.textContent = msg;
+                toastBanner.classList.remove('hidden');
+                toastBanner.classList.add('flex');
+                if (toastTimeout) clearTimeout(toastTimeout);
+                toastTimeout = setTimeout(() => {
+                    toastBanner.classList.add('hidden');
+                    toastBanner.classList.remove('flex');
+                }, durationMs);
+            }
+
+            // ==========================================
+            // Editable Bottom Track Label ("GPT Live" / "Agent")
+            // ==========================================
+            function openLabelEditor() {
+                agentLabelInput.value = agentLabelText.textContent.trim();
+                agentLabelBtn.classList.add('hidden');
+                agentLabelInput.classList.remove('hidden');
+                agentLabelInput.focus();
+                agentLabelInput.select();
+            }
+
+            function commitLabelEditor() {
+                const cleaned = agentLabelInput.value.trim();
+                if (cleaned.length > 0) {
+                    agentLabelText.textContent = cleaned;
+                }
+                agentLabelInput.classList.add('hidden');
+                agentLabelBtn.classList.remove('hidden');
+            }
+
+            agentLabelBtn.addEventListener('click', openLabelEditor);
+            agentLabelInput.addEventListener('blur', commitLabelEditor);
+            agentLabelInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitLabelEditor();
+                } else if (e.key === 'Escape') {
+                    agentLabelInput.classList.add('hidden');
+                    agentLabelBtn.classList.remove('hidden');
+                }
+            });
+
+            presetChips.forEach((chip) => {
+                chip.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const val = chip.getAttribute('data-preset');
+                    if (val) {
+                        agentLabelText.textContent = val;
+                        agentLabelInput.value = val;
+                    }
+                });
+            });
+
+            // ==========================================
+            // Canvas Sizing (High-DPI Retina Crispness)
+            // ==========================================
+            let canvasWidth = 0;
+            let canvasHeight = 0;
+
+            function resizeCanvas() {
+                const rect = canvasWrapper.getBoundingClientRect();
+                const dpr = Math.min(window.devicePixelRatio || 1, 2);
+                canvasWidth = rect.width;
+                canvasHeight = rect.height;
+                canvas.width = Math.floor(canvasWidth * dpr);
+                canvas.height = Math.floor(canvasHeight * dpr);
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            }
+
+            window.addEventListener('resize', resizeCanvas);
+            resizeCanvas();
+
+            // ==========================================
+            // Seed Initial History so Screen Matches Reference Immediately
+            // ==========================================
+            function seedInitialConversationSnapshot() {
+                const visibleBars = Math.min(MAX_HISTORY, Math.floor((canvasWidth - PLAYHEAD_RIGHT_MARGIN) / BAR_STEP));
+                userHistory.fill(0);
+                agentHistory.fill(0);
+
+                for (let i = 0; i < visibleBars; i++) {
+                    // Normalized position from left (0) to playhead (1)
+                    const t = i / Math.max(1, visibleBars);
+
+                    // Left side (t: 0.03 -> 0.34): User speaks a sentence with natural syllable cadence
+                    if (t > 0.03 && t < 0.34) {
+                        const env = Math.sin(((t - 0.03) / 0.31) * Math.PI);
+                        const syllable =
+                            Math.abs(Math.sin(i * 0.42)) * 0.55 +
+                            Math.abs(Math.cos(i * 0.93)) * 0.35 +
+                            Math.abs(Math.sin(i * 1.7)) * 0.25;
+                        userHistory[i] = Math.min(1, Math.max(0.08, env * syllable * 1.08));
+                    }
+
+                    // Right side (t: 0.48 -> 0.99): Agent responds, with brief pause around t=0.53
+                    if (t > 0.48 && t < 0.995) {
+                        if (t > 0.525 && t < 0.545) {
+                            agentHistory[i] = 0; // crisp word boundary pause
+                        } else {
+                            const ramp = Math.min(1, (t - 0.48) * 14);
+                            const cadence =
+                                Math.abs(Math.sin(i * 0.37 + 1.1)) * 0.52 +
+                                Math.abs(Math.cos(i * 0.81)) * 0.38 +
+                                Math.abs(Math.sin(i * 1.55)) * 0.22;
+                            agentHistory[i] = Math.min(1, Math.max(0.08, ramp * cadence * 1.02));
+                        }
+                    }
+
+                    // Barge-In Overlap (t: 0.78 -> 0.84): User interjects briefly while Agent is still talking
+                    if (t > 0.78 && t < 0.84) {
+                        const bargeEnv = Math.sin(((t - 0.78) / 0.06) * Math.PI);
+                        const burst = 0.55 + 0.45 * Math.abs(Math.sin(i * 0.65));
+                        userHistory[i] = Math.min(1, bargeEnv * burst * 1.05);
+                    }
+                }
+            }
+
+            // ==========================================
+            // Synthetic Realistic Speech Envelope Generator
+            // ==========================================
+            function generateSpeechSample(phase, seedOffset = 0) {
+                // Multi-harmonic syllable modulation to mimic natural human cadence
+                const wordEnvelope = Math.max(0, Math.sin(phase * 1.35 + seedOffset) + 0.25);
+                if (wordEnvelope < 0.15) return 0; // Natural breath / inter-word silence
+
+                const syllable1 = Math.abs(Math.sin(phase * 7.8 + seedOffset * 2.1));
+                const syllable2 = Math.abs(Math.cos(phase * 13.4 - seedOffset));
+                const microTexture = 0.72 + 0.28 * Math.sin(phase * 29.0 + seedOffset * 4.0);
+
+                const raw = wordEnvelope * (syllable1 * 0.58 + syllable2 * 0.42) * microTexture;
+                return raw < 0.11 ? 0 : Math.min(1, raw * 1.12);
+            }
+
+            // ==========================================
+            // Live Microphone Capture (Web Audio API)
+            // ==========================================
+            async function startMicrophone() {
+                try {
+                    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                        throw new Error('Microphone API is not supported in this browser.');
+                    }
+
+                    micStream = await navigator.mediaDevices.getUserMedia({
+                        audio: {
+                            echoCancellation: true,
+                            noiseSuppression: true,
+                            autoGainControl: true,
+                        },
+                        video: false,
+                    });
+
+                    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                    audioCtx = new AudioContextClass();
+                    const source = audioCtx.createMediaStreamSource(micStream);
+
+                    analyser = audioCtx.createAnalyser();
+                    analyser.fftSize = 512;
+                    analyser.smoothingTimeConstant = 0.45;
+                    source.connect(analyser);
+
+                    timeDomainData = new Float32Array(analyser.fftSize);
+
+                    isMicActive = true;
+                    isDemoLoopActive = false;
+
+                    // Update UI to Live Mic State
+                    micBtnLabel.textContent = 'Stop Microphone';
+                    micToggleBtn.classList.remove('bg-white', 'text-gray-950', 'hover:bg-gray-100');
+                    micToggleBtn.classList.add('bg-rose-500', 'text-white', 'hover:bg-rose-600');
+                    micIcon.innerHTML = `
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+              <rect x="6" y="6" width="12" height="12" rx="2" />
+            </svg>
+          `;
+
+                    statusDot.className = 'w-2 h-2 rounded-full bg-rose-400 animate-pulse';
+                    statusText.textContent = 'Live Microphone Active — Speak to visualize';
+                    bargeInBtnLabel.textContent = 'Simulate Agent Reply';
+                    showToast('Microphone connected! Speak to drive the top User track.');
+                } catch (err) {
+                    console.warn('Microphone access denied or unavailable:', err);
+                    isMicActive = false;
+                    isDemoLoopActive = true;
+                    showToast('Mic permission blocked or unavailable — running interactive demo mode.', 5000);
+                }
+            }
+
+            function stopMicrophone() {
+                if (micStream) {
+                    micStream.getTracks().forEach((track) => track.stop());
+                    micStream = null;
+                }
+                if (audioCtx) {
+                    audioCtx.close().catch(() => { });
+                    audioCtx = null;
+                }
+                analyser = null;
+                isMicActive = false;
+                isDemoLoopActive = true;
+
+                micBtnLabel.textContent = 'Start Microphone';
+                micToggleBtn.classList.remove('bg-rose-500', 'text-white', 'hover:bg-rose-600');
+                micToggleBtn.classList.add('bg-white', 'text-gray-950', 'hover:bg-gray-100');
+                micIcon.innerHTML = `
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+            <line x1="12" x2="12" y1="19" y2="22" />
+          </svg>
+        `;
+
+                statusDot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+                statusText.textContent = 'Demo Conversation Loop Active';
+                bargeInBtnLabel.textContent = 'Trigger Barge-In Demo';
+            }
+
+            micToggleBtn.addEventListener('click', () => {
+                if (isMicActive) {
+                    stopMicrophone();
+                } else {
+                    startMicrophone();
+                }
+            });
+
+            // ==========================================
+            // Read Real-Time RMS Volume from Microphone
+            // ==========================================
+            function getLiveMicAmplitude() {
+                if (!analyser || !timeDomainData) return 0;
+                analyser.getFloatTimeDomainData(timeDomainData);
+
+                let sumSquares = 0;
+                for (let i = 0; i < timeDomainData.length; i++) {
+                    const sample = timeDomainData[i];
+                    sumSquares += sample * sample;
+                }
+                const rms = Math.sqrt(sumSquares / timeDomainData.length);
+
+                // Apply Noise Gate: below threshold renders pure baseline (0)
+                if (rms < noiseThreshold) {
+                    return 0;
+                }
+
+                // Map above-threshold RMS into dynamic visual range [0.12 .. 1.0]
+                const normalized = (rms - noiseThreshold) / Math.max(0.04, 0.24 - noiseThreshold);
+                const boosted = Math.pow(Math.min(1, Math.max(0, normalized)), 0.72);
+                return Math.min(1, Math.max(0.12, boosted));
+            }
+
+            // ==========================================
+            // Trigger Barge-In / Simulated Agent Reply
+            // ==========================================
+            bargeInBtn.addEventListener('click', () => {
+                if (isMicActive) {
+                    // Trigger an immediate simulated Agent response so user can practice barging in with their voice!
+                    agentReplyQueueTimer = 3.6;
+                    showToast(`${agentLabelText.textContent} is responding — speak now to barge in!`);
+                } else {
+                    // Reset demo cycle right into an active Agent turn + User barge-in overlap
+                    manualBargeInTimer = 4.2;
+                    simClock = 4.2;
+                    showToast('Simulating Agent response with User barge-in overlap...');
+                }
+            });
+
+            // ==========================================
+            // Optional Blurred Webcam Backdrop Toggle
+            // ==========================================
+            async function toggleCameraBackdrop() {
+                if (isCameraActive) {
+                    if (cameraStream) {
+                        cameraStream.getTracks().forEach((t) => t.stop());
+                        cameraStream = null;
+                    }
+                    webcamVideo.srcObject = null;
+                    webcamVideo.classList.add('hidden');
+                    isCameraActive = false;
+                    cameraToggleBtn.setAttribute('aria-pressed', 'false');
+                    cameraToggleBtn.classList.remove('bg-white/20', 'text-white', 'border-white/25');
+                    cameraToggleBtn.classList.add('bg-white/[0.06]', 'text-gray-300', 'border-white/[0.08]');
+                    return;
+                }
+
+                try {
+                    cameraStream = await navigator.mediaDevices.getUserMedia({
+                        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+                        audio: false,
+                    });
+                    webcamVideo.srcObject = cameraStream;
+                    webcamVideo.classList.remove('hidden');
+                    isCameraActive = true;
+                    cameraToggleBtn.setAttribute('aria-pressed', 'true');
+                    cameraToggleBtn.classList.remove('bg-white/[0.06]', 'text-gray-300', 'border-white/[0.08]');
+                    cameraToggleBtn.classList.add('bg-white/20', 'text-white', 'border-white/25');
+                    showToast('Camera backdrop enabled for studio video-overlay look.');
+                } catch (err) {
+                    console.warn('Webcam unavailable:', err);
+                    showToast('Camera access unavailable or denied.', 4000);
+                }
+            }
+
+            cameraToggleBtn.addEventListener('click', toggleCameraBackdrop);
+
+            // ==========================================
+            // Sliders Listeners
+            // ==========================================
+            noiseGateSlider.addEventListener('input', (e) => {
+                noiseThreshold = parseFloat(e.target.value);
+                // Display intuitive percentage scale (0.005..0.12 -> 5%..100%)
+                const pct = Math.round((noiseThreshold / 0.12) * 100);
+                noiseGateValue.textContent = `${pct}%`;
+            });
+
+            speedSlider.addEventListener('input', (e) => {
+                scrollSpeedMultiplier = parseFloat(e.target.value);
+            });
+
+            // ==========================================
+            // Sample Step Computation (Called when playhead advances by 1 bar pitch)
+            // ==========================================
+            function computeNextSamples(dtStep) {
+                simClock += dtStep;
+                let userAmp = 0;
+                let agentAmp = 0;
+
+                if (isMicActive) {
+                    // 1. Live User Mic Input
+                    userAmp = getLiveMicAmplitude();
+
+                    // Detect when user finishes speaking to automatically trigger an Agent reply
+                    if (userAmp > 0.14) {
+                        userWasSpeakingRecently = true;
+                        silenceFramesAfterSpeech = 0;
+                    } else if (userWasSpeakingRecently) {
+                        silenceFramesAfterSpeech += dtStep;
+                        // After ~0.65s of silence following user speech, trigger Agent reply
+                        if (silenceFramesAfterSpeech > 0.65) {
+                            userWasSpeakingRecently = false;
+                            agentReplyQueueTimer = 3.2;
+                        }
+                    }
+
+                    // 2. Simulated Agent Reply (allows user to speak over it for real barge-in!)
+                    if (agentReplyQueueTimer > 0) {
+                        agentReplyQueueTimer -= dtStep;
+                        agentAmp = generateSpeechSample(simClock * 1.15, 1.4);
+                    }
+                } else {
+                    // Automated Conversation & Barge-In Demo Loop (11-second cycle)
+                    const cycle = simClock % 11.0;
+
+                    if (manualBargeInTimer > 0) {
+                        manualBargeInTimer -= dtStep;
+                        // Agent speaks continuously while User barges in mid-stream
+                        agentAmp = generateSpeechSample(simClock * 1.15, 0.8);
+                        const elapsed = 4.2 - manualBargeInTimer;
+                        if (elapsed > 1.3 && elapsed < 2.25) {
+                            userAmp = generateSpeechSample(simClock * 1.3, 3.1) * 1.1;
+                        }
+                    } else if (cycle < 3.6) {
+                        // Turn 1: User speaks
+                        userAmp = generateSpeechSample(cycle * 1.15, 0.2);
+                    } else if (cycle >= 4.2 && cycle < 9.8) {
+                        // Turn 2: Agent responds
+                        agentAmp = generateSpeechSample((cycle - 4.2) * 1.12, 1.7);
+
+                        // Barge-In Moment around 7.3s - 8.1s: User interjects while Agent is still talking
+                        if (cycle >= 7.25 && cycle <= 8.05) {
+                            const env = Math.sin(((cycle - 7.25) / 0.8) * Math.PI);
+                            userAmp = Math.max(0.15, env * generateSpeechSample(cycle * 1.45, 4.2));
+                        }
+                    }
+                }
+
+                // Shift buffers left (newest sample enters at the right playhead)
+                userHistory.shift();
+                userHistory.push(userAmp);
+
+                agentHistory.shift();
+                agentHistory.push(agentAmp);
+            }
+
+            // ==========================================
+            // Draw a Single Symmetrical Pill Bar
+            // ==========================================
+            function drawRoundedPillBar(x, centerY, halfHeight, isTopTrack) {
+                const totalHeight = halfHeight * 2;
+                const radius = BAR_WIDTH / 2;
+                const topY = centerY - halfHeight;
+
+                // Subtle vertical gradient matching the screenshot's crisp white + soft mint/sage core
+                const grad = ctx.createLinearGradient(0, topY, 0, topY + totalHeight);
+                if (isTopTrack) {
+                    grad.addColorStop(0, '#f4f7f5');
+                    grad.addColorStop(0.5, '#cfe3d7');
+                    grad.addColorStop(1, '#f4f7f5');
+                } else {
+                    grad.addColorStop(0, '#f3f6fa');
+                    grad.addColorStop(0.5, '#d2e1ee');
+                    grad.addColorStop(1, '#f3f6fa');
+                }
+
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                if (ctx.roundRect) {
+                    ctx.roundRect(x, topY, BAR_WIDTH, totalHeight, radius);
+                } else {
+                    // Fallback rounded pill
+                    ctx.moveTo(x + radius, topY);
+                    ctx.arcTo(x + BAR_WIDTH, topY, x + BAR_WIDTH, topY + totalHeight, radius);
+                    ctx.arcTo(x + BAR_WIDTH, topY + totalHeight, x, topY + totalHeight, radius);
+                    ctx.arcTo(x, topY + totalHeight, x, topY, radius);
+                    ctx.arcTo(x, topY, x + BAR_WIDTH, topY, radius);
+                    ctx.closePath();
+                }
+                ctx.fill();
+            }
+
+            // ==========================================
+            // Main Render Loop (~60fps)
+            // ==========================================
+            function render(now) {
+                const dt = Math.min(0.05, (now - lastFrameTime) / 1000);
+                lastFrameTime = now;
+
+                // Advance horizontal scroll smoothly at 60fps
+                const pixelsPerSecond = 38 * scrollSpeedMultiplier; // Default ~95 px/sec (~20 bars/sec)
+                scrollAccumulator += pixelsPerSecond * dt;
+
+                while (scrollAccumulator >= BAR_STEP) {
+                    scrollAccumulator -= BAR_STEP;
+                    computeNextSamples(BAR_STEP / pixelsPerSecond);
+                }
+
+                // Clear frame
+                ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+
+                // Compute Track Vertical Centers (aligned with left label row centers)
+                const isSmall = window.innerWidth < 640;
+                const verticalPad = isSmall ? 44 : 50;
+                const topTrackY = verticalPad;
+                const bottomTrackY = canvasHeight - verticalPad;
+
+                // Playhead X Coordinate on the right side
+                const playheadX = Math.max(60, canvasWidth - PLAYHEAD_RIGHT_MARGIN);
+
+                // 1. Draw Thin Horizontal Baselines across full track width
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+                ctx.lineWidth = 1;
+
+                ctx.beginPath();
+                ctx.moveTo(0, Math.round(topTrackY) + 0.5);
+                ctx.lineTo(canvasWidth, Math.round(topTrackY) + 0.5);
+                ctx.stroke();
+
+                ctx.beginPath();
+                ctx.moveTo(0, Math.round(bottomTrackY) + 0.5);
+                ctx.lineTo(canvasWidth, Math.round(bottomTrackY) + 0.5);
+                ctx.stroke();
+
+                // 2. Draw Scrolling Waveform Bars (from playhead leftward)
+                // Smooth sub-pixel offset ensures buttery 60fps horizontal motion between discrete bar steps
+                const subPixelOffset = scrollAccumulator;
+                const maxVisibleBars = Math.ceil((playheadX + BAR_STEP) / BAR_STEP);
+                const startIdx = Math.max(0, userHistory.length - maxVisibleBars);
+
+                // Clip bars strictly to the left of the vertical playhead cursor
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(0, 0, playheadX - 1.5, canvasHeight);
+                ctx.clip();
+
+                for (let i = userHistory.length - 1; i >= startIdx; i--) {
+                    const stepsFromNewest = userHistory.length - 1 - i;
+                    const barX = playheadX - 4 - stepsFromNewest * BAR_STEP - subPixelOffset;
+
+                    if (barX + BAR_WIDTH < 0) break;
+
+                    // Top Track ("User")
+                    const uAmp = userHistory[i];
+                    if (uAmp > 0.01) {
+                        const halfH = Math.max(2.2, uAmp * MAX_BAR_HALF_HEIGHT);
+                        drawRoundedPillBar(barX, topTrackY, halfH, true);
+                    }
+
+                    // Bottom Track ("GPT Live" / "Agent")
+                    const aAmp = agentHistory[i];
+                    if (aAmp > 0.01) {
+                        const halfH = Math.max(2.2, aAmp * MAX_BAR_HALF_HEIGHT);
+                        drawRoundedPillBar(barX, bottomTrackY, halfH, false);
+                    }
+                }
+
+                ctx.restore();
+
+                // 3. Draw Right-Side Vertical I-Beam Playhead Cursor with Top & Bottom Serif Ticks
+                const cursorTopY = Math.round(topTrackY - MAX_BAR_HALF_HEIGHT - 8) + 0.5;
+                const cursorBottomY = Math.round(bottomTrackY + MAX_BAR_HALF_HEIGHT + 8) + 0.5;
+                const cursorX = Math.round(playheadX) + 0.5;
+                const tickHalfWidth = 3; // 6px total width cap
+
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+                ctx.lineWidth = 1.1;
+
+                ctx.beginPath();
+                // Vertical spine
+                ctx.moveTo(cursorX, cursorTopY);
+                ctx.lineTo(cursorX, cursorBottomY);
+                // Top horizontal serif cap
+                ctx.moveTo(cursorX - tickHalfWidth, cursorTopY);
+                ctx.lineTo(cursorX + tickHalfWidth, cursorTopY);
+                // Bottom horizontal serif cap
+                ctx.moveTo(cursorX - tickHalfWidth, cursorBottomY);
+                ctx.lineTo(cursorX + tickHalfWidth, cursorBottomY);
+                ctx.stroke();
+
+                requestAnimationFrame(render);
+            }
+
+            // Initialize & Start Animation on Window Load
+            window.onload = function () {
+                resizeCanvas();
+                seedInitialConversationSnapshot();
+                lastFrameTime = performance.now();
+                requestAnimationFrame(render);
+            };
+        })();
+    </script>
+</body>
+
+</html>
